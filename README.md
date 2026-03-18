@@ -26,6 +26,8 @@ When a command spans multiple shards, the client throws a `CrossShardCommandErro
 npm install @bidster/sharded-redis ioredis
 ```
 
+The package publishes both ESM and CommonJS entry points. Use `import` in ESM projects and `require(...)` in CommonJS projects.
+
 ## Quick start
 
 ```ts
@@ -51,6 +53,12 @@ await redis.set("cart:{42}:total", "1999");
 
 const values = await redis.mget("cart:{42}:state", "cart:{42}:total");
 console.log(values);
+```
+
+CommonJS:
+
+```js
+const { ShardedRedis } = require("@bidster/sharded-redis");
 ```
 
 ## Configuration
