@@ -25,25 +25,25 @@ function createRouter(): RedisCommandRouter {
 }
 
 describe("RedisCommandRouter", () => {
-  it("routes single-key commands by hashtag", () => {
+  it("routes single-key commands by hashtag", async () => {
     const router = createRouter();
-    const left = router.route("get", ["order:{42}:state"]);
-    const right = router.route("set", ["order:{42}:lock", "1"]);
+    const left = await router.route("get", ["order:{42}:state"]);
+    const right = await router.route("set", ["order:{42}:lock", "1"]);
     expect(left.shardId).toBe(right.shardId);
   });
 
-  it("rejects multi-key commands that span multiple shards", () => {
+  it("rejects multi-key commands that span multiple shards", async () => {
     const router = createRouter();
-    expect(() => router.route("mget", ["order:{1}", "order:{2}"])).toThrow(CrossShardCommandError);
+    await expect(router.route("mget", ["order:{1}", "order:{2}"])).rejects.toThrow(CrossShardCommandError);
   });
 
-  it("rejects unsupported pubsub mode", () => {
+  it("rejects unsupported pubsub mode", async () => {
     const router = createRouter();
-    expect(() => router.route("subscribe", ["updates"])).toThrow(UnsupportedModeError);
+    await expect(router.route("subscribe", ["updates"])).rejects.toThrow(UnsupportedModeError);
   });
 
-  it("rejects unsupported global commands", () => {
+  it("rejects unsupported global commands", async () => {
     const router = createRouter();
-    expect(() => router.route("scan", ["0"])).toThrow(UnsupportedCommandError);
+    await expect(router.route("scan", ["0"])).rejects.toThrow(UnsupportedCommandError);
   });
 });

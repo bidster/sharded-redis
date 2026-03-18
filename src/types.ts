@@ -63,7 +63,16 @@ export interface RedisBatchExecutor {
 }
 
 export interface ResolvedRedisShardConfig extends RedisShardConfig {
+  sourceId: string;
   resolvedTargetSummary: string;
+}
+
+export interface RedisTopologyRefreshResult {
+  sourceId: string;
+  addedShardIds: string[];
+  removedShardIds: string[];
+  retainedShardIds: string[];
+  currentShards: ResolvedRedisShardConfig[];
 }
 
 export interface RedisBackendFactory {
@@ -77,6 +86,6 @@ export interface ShardedRedisEvents {
   reconnecting: [number?];
   end: [];
   error: [Error];
-  topologyRefresh: [string];
+  topologyRefresh: [RedisTopologyRefreshResult];
   topologyRefreshError: [Error, string];
 }

@@ -1,11 +1,26 @@
 import { lookup } from "node:dns/promises";
 import type { ClusterNode } from "ioredis";
-import type { RedisShardConfig, RedisShardConnectionTarget, ResolvedRedisShardConfig } from "./types.js";
+import type {
+  RedisDnsDiscoveryOptions,
+  RedisShardConfig,
+  RedisShardConnectionTarget,
+  RedisTopologyRefreshResult,
+  ResolvedRedisShardConfig
+} from "./types.js";
+
+interface EffectiveTopologyState {
+  readonly shards: ResolvedRedisShardConfig[];
+  readonly shardById: ReadonlyMap<string, ResolvedRedisShardConfig>;
+  readonly sourceIdByShardId: ReadonlyMap<string, string>;
+}
 
 export class RedisTopology {
-  readonly #shards: readonly RedisShardConfig[];
+  readonly #sources: readonly RedisShardConfig[];
+  readonly #resolver: RedisDnsResolver;
+  #state: EffectiveTopologyState | undefined;
+  #initialization: Promise<EffectiveTopologyState> | undefined;
 
-  public constructor(shards: readonly RedisShardConfig[]) {
+  public constructor(shards: readonly RedisShardConfig[], resolver = new RedisDnsResolver()) {
     if (shards.length === 0) {
       throw new Error("At least one shard must be configured.");
     }
@@ -18,50 +33,135 @@ export class RedisTopology {
       shardIds.add(shard.id);
     }
 
-    this.#shards = [...shards];
+    this.#sources = [...shards];
+    this.#resolver = resolver;
   }
 
-  public shards(): readonly RedisShardConfig[] {
-    return this.#shards;
+  public configuredShards(): readonly RedisShardConfig[] {
+    return this.#sources;
   }
 
-  public shardCount(): number {
-    return this.#shards.length;
+  public async shards(): Promise<readonly ResolvedRedisShardConfig[]> {
+    return (await this.snapshot()).shards;
   }
 
-  public shardAt(index: number): RedisShardConfig {
-    return this.#shards[index]!;
+  public async shardCount(): Promise<number> {
+    return (await this.snapshot()).shards.length;
+  }
+
+  public async shardAt(index: number): Promise<ResolvedRedisShardConfig> {
+    return (await this.snapshot()).shards[index]!;
+  }
+
+  public async shardById(shardId: string): Promise<ResolvedRedisShardConfig | undefined> {
+    return (await this.snapshot()).shardById.get(shardId);
+  }
+
+  public async sourceIdForShardId(shardId: string): Promise<string> {
+    const sourceId = (await this.snapshot()).sourceIdByShardId.get(shardId);
+    if (!sourceId) {
+      throw new Error(`Unknown shard "${shardId}".`);
+    }
+
+    return sourceId;
+  }
+
+  public async initialize(): Promise<void> {
+    await this.snapshot();
+  }
+
+  public async refreshByShardId(shardId: string): Promise<RedisTopologyRefreshResult> {
+    const previousState = await this.snapshot();
+    const sourceId = previousState.sourceIdByShardId.get(shardId);
+    if (!sourceId) {
+      throw new Error(`Unknown shard "${shardId}".`);
+    }
+
+    const currentBySource = new Map<string, ResolvedRedisShardConfig[]>();
+    for (const shard of previousState.shards) {
+      const sourceShards = currentBySource.get(shard.sourceId) ?? [];
+      sourceShards.push(shard);
+      currentBySource.set(shard.sourceId, sourceShards);
+    }
+
+    const previousSourceShards = currentBySource.get(sourceId) ?? [];
+    const source = this.#sources.find((item) => item.id === sourceId);
+    if (!source) {
+      throw new Error(`Unknown source shard "${sourceId}".`);
+    }
+
+    const nextSourceShards = await this.#resolver.resolveSource(source);
+    currentBySource.set(sourceId, nextSourceShards);
+
+    const nextState = createState([...currentBySource.values()].flat());
+    this.#state = nextState;
+
+    const previousIds = new Set(previousSourceShards.map((item) => item.id));
+    const nextIds = new Set(nextSourceShards.map((item) => item.id));
+
+    return {
+      sourceId,
+      addedShardIds: [...nextIds].filter((id) => !previousIds.has(id)),
+      removedShardIds: [...previousIds].filter((id) => !nextIds.has(id)),
+      retainedShardIds: [...nextIds].filter((id) => previousIds.has(id)),
+      currentShards: nextSourceShards
+    };
+  }
+
+  private async snapshot(): Promise<EffectiveTopologyState> {
+    if (this.#state) {
+      return this.#state;
+    }
+
+    if (!this.#initialization) {
+      this.#initialization = this.createInitialState();
+    }
+
+    this.#state = await this.#initialization;
+    return this.#state;
+  }
+
+  private async createInitialState(): Promise<EffectiveTopologyState> {
+    const resolved = await Promise.all(this.#sources.map((source) => this.#resolver.resolveSource(source)));
+    return createState(resolved.flat());
   }
 }
 
 export class RedisDnsResolver {
-  public async resolveShard(shard: RedisShardConfig): Promise<ResolvedRedisShardConfig> {
+  public async resolveSource(shard: RedisShardConfig): Promise<ResolvedRedisShardConfig[]> {
     const dns = shard.dns;
     if (!dns) {
-      return {
-        ...shard,
-        resolvedTargetSummary: summarizeShardTarget(shard)
-      };
+      return [
+        {
+          ...shard,
+          sourceId: shard.id,
+          resolvedTargetSummary: summarizeShardTarget(shard)
+        }
+      ];
     }
 
     if (shard.backend.kind === "standalone") {
-      const resolved = await resolveTarget(
-        shard.backend.options.host ?? "127.0.0.1",
-        shard.backend.options.port ?? 6379,
-        dns
-      );
-      return {
-        ...shard,
-        backend: {
-          kind: "standalone",
-          options: {
-            ...shard.backend.options,
-            host: resolved.host,
-            port: resolved.port
-          }
-        },
-        resolvedTargetSummary: `${resolved.host}:${resolved.port}`
-      };
+      const targets = dns.all
+        ? await resolveTargets(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)
+        : [await resolveTarget(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)];
+
+      return targets.map((target) => {
+        const shardId = dns.all ? `${shard.id}@${target.host}:${target.port}` : shard.id;
+        return {
+          ...shard,
+          id: shardId,
+          sourceId: shard.id,
+          backend: {
+            kind: "standalone" as const,
+            options: {
+              ...shard.backend.options,
+              host: target.host,
+              port: target.port
+            }
+          },
+          resolvedTargetSummary: `${target.host}:${target.port}`
+        };
+      });
     }
 
     const nodes = await Promise.all(
@@ -87,40 +187,74 @@ export class RedisDnsResolver {
           nodes
         };
 
-    return {
-      ...shard,
-      backend,
-      resolvedTargetSummary: nodes.map((node) => `${node.host}:${node.port}`).join(",")
-    };
+    return [
+      {
+        ...shard,
+        sourceId: shard.id,
+        backend,
+        resolvedTargetSummary: nodes.map((node) => `${node.host}:${node.port}`).join(",")
+      }
+    ];
   }
+}
+
+function createState(shards: readonly ResolvedRedisShardConfig[]): EffectiveTopologyState {
+  const sortedShards = [...shards].sort((left, right) => left.id.localeCompare(right.id));
+  const shardById = new Map<string, ResolvedRedisShardConfig>();
+  const sourceIdByShardId = new Map<string, string>();
+
+  for (const shard of sortedShards) {
+    if (shardById.has(shard.id)) {
+      throw new Error(`Duplicate effective shard id "${shard.id}".`);
+    }
+    shardById.set(shard.id, shard);
+    sourceIdByShardId.set(shard.id, shard.sourceId);
+  }
+
+  return {
+    shards: sortedShards,
+    shardById,
+    sourceIdByShardId
+  };
 }
 
 async function resolveTarget(
   host: string,
   port: number,
-  dns: NonNullable<RedisShardConfig["dns"]>
+  dns: RedisDnsDiscoveryOptions
 ): Promise<RedisShardConnectionTarget> {
   const resolved = await lookup(host, {
     family: dns.family,
     hints: dns.hints,
-    all: dns.all ?? false
+    all: false
   });
-
-  if (Array.isArray(resolved)) {
-    const first = resolved[0];
-    if (!first) {
-      throw new Error(`DNS lookup for "${host}" returned no records.`);
-    }
-    return {
-      host: first.address,
-      port
-    };
-  }
 
   return {
     host: resolved.address,
     port
   };
+}
+
+async function resolveTargets(
+  host: string,
+  port: number,
+  dns: RedisDnsDiscoveryOptions
+): Promise<RedisShardConnectionTarget[]> {
+  const resolved = await lookup(host, {
+    family: dns.family,
+    hints: dns.hints,
+    all: true
+  });
+
+  const uniqueAddresses = [...new Set(resolved.map((item) => item.address))].sort((left, right) => left.localeCompare(right));
+  if (uniqueAddresses.length === 0) {
+    throw new Error(`DNS lookup for "${host}" returned no records.`);
+  }
+
+  return uniqueAddresses.map((address) => ({
+    host: address,
+    port
+  }));
 }
 
 function summarizeShardTarget(shard: RedisShardConfig): string {

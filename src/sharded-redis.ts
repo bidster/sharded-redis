@@ -65,7 +65,7 @@ export class ShardedRedis extends EventEmitter {
   }
 
   public async call(command: string, ...args: RedisArguments): Promise<unknown> {
-    const routed = this.#router.route(command, args);
+    const routed = await this.#router.route(command, args);
     if (!routed.shardId) {
       return undefined;
     }

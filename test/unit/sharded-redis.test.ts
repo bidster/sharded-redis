@@ -76,6 +76,6 @@ describe("ShardedRedis", () => {
     firstClient!.failWith = new Error("ECONNREFUSED");
 
     await expect(client.get("profile:{42}")).rejects.toThrow("ECONNREFUSED");
-    expect(factory.created).toHaveLength(3);
+    expect(factory.created).toHaveLength(2);
   });
 });

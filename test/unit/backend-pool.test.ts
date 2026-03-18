@@ -5,68 +5,71 @@ import type { RedisShardConfig, ResolvedRedisShardConfig, ShardedRedisEvents } f
 import { FakeRedisBackendFactory } from "./helpers/fakes.js";
 
 class StubResolver {
-  public readonly resolvedTargets: string[] = [];
-  #index = 0;
-  readonly #hosts: string[];
+  #calls = 0;
 
-  public constructor(hosts: string[]) {
-    this.#hosts = hosts;
-  }
-
-  public async resolveShard(shard: RedisShardConfig): Promise<ResolvedRedisShardConfig> {
-    const host = this.#hosts[this.#index] ?? this.#hosts[this.#hosts.length - 1]!;
-    this.#index += 1;
-    this.resolvedTargets.push(host);
+  public async resolveSource(shard: RedisShardConfig): Promise<ResolvedRedisShardConfig[]> {
     if (shard.backend.kind !== "standalone") {
       throw new Error("StubResolver only supports standalone shards in tests.");
     }
 
-    return {
+    this.#calls += 1;
+    const hosts = this.#calls === 1 ? ["10.0.0.1", "10.0.0.2"] : ["10.0.0.1", "10.0.0.3"];
+    const port = shard.backend.options.port ?? 6379;
+
+    return hosts.map((host) => ({
       ...shard,
+      id: `${shard.id}@${host}:${port}`,
+      sourceId: shard.id,
       backend: {
-        kind: "standalone",
+        kind: "standalone" as const,
         options: {
           ...shard.backend.options,
           host
         }
       },
-      resolvedTargetSummary: `${host}:${shard.backend.options.port ?? 6379}`
-    };
+      resolvedTargetSummary: `${host}:${port}`
+    }));
   }
 }
 
 describe("RedisBackendPool", () => {
-  it("rebuilds a shard client after refresh with the new resolved target", async () => {
+  it("reuses unchanged expanded shards and only swaps changed addresses", async () => {
     const factory = new FakeRedisBackendFactory();
-    const resolver = new StubResolver(["10.0.0.1", "10.0.0.2"]);
+    const resolver = new StubResolver();
     const events: Array<{ name: keyof ShardedRedisEvents; args: unknown[] }> = [];
-
-    const pool = new RedisBackendPool({
-      topology: new RedisTopology([
+    const topology = new RedisTopology(
+      [
         {
           id: "alpha",
           backend: {
             kind: "standalone",
             options: { host: "cache.internal", port: 6379 }
           },
-          dns: {}
+          dns: { all: true }
         }
-      ]),
+      ],
+      resolver as never
+    );
+
+    const pool = new RedisBackendPool({
+      topology,
       factory,
-      resolver: resolver as never,
       emitEvent: (name, ...args) => {
         events.push({ name, args });
       }
     });
 
-    await pool.getClient("alpha");
-    await pool.triggerRefresh("alpha");
+    await pool.connectAll();
+    await pool.triggerRefresh("alpha@10.0.0.1:6379");
 
-    expect(factory.created).toHaveLength(2);
-    expect(factory.created[0]?.config.backend.kind).toBe("standalone");
-    expect(factory.created[1]?.config.backend.kind).toBe("standalone");
-    expect(factory.created[0]?.config.resolvedTargetSummary).toBe("10.0.0.1:6379");
-    expect(factory.created[1]?.config.resolvedTargetSummary).toBe("10.0.0.2:6379");
+    expect(factory.created.map((item) => item.config.id)).toEqual([
+      "alpha@10.0.0.1:6379",
+      "alpha@10.0.0.2:6379",
+      "alpha@10.0.0.3:6379"
+    ]);
+    expect(factory.created[1]?.client.status).toBe("end");
+    expect(factory.created[0]?.client.status).toBe("ready");
+    expect(factory.created[2]?.client.status).toBe("ready");
     expect(events.some((event) => event.name === "topologyRefresh")).toBe(true);
   });
 });

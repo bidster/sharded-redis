@@ -39,7 +39,7 @@ export class RoutedPipeline {
       return [];
     }
 
-    const routed = this.#commands.map(([command, ...args]) => this.#router.route(command, args));
+    const routed = await Promise.all(this.#commands.map(([command, ...args]) => this.#router.route(command, args)));
     const firstShardId = routed[0]?.shardId;
     for (const command of routed) {
       if (command.shardId !== firstShardId) {

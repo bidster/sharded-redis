@@ -19,7 +19,7 @@ export class RedisCommandRouter {
     this.#keyPrefix = keyPrefix;
   }
 
-  public route(command: string, args: RedisArguments): RoutedCommand {
+  public async route(command: string, args: RedisArguments): Promise<RoutedCommand> {
     const normalizedCommand = command.toLowerCase();
     if (normalizedCommand === "subscribe" || normalizedCommand === "psubscribe") {
       throw new UnsupportedModeError(normalizedCommand);
@@ -31,15 +31,19 @@ export class RedisCommandRouter {
     }
 
     if (rule.kind === "keyless") {
+      const firstShard = await this.#topology.shardAt(0);
       return {
-        shardId: this.#topology.shardAt(0).id,
+        shardId: firstShard.id,
         command: normalizedCommand,
         args
       };
     }
 
     const keys = rule.extractKeys?.(args) ?? [];
-    const shardIds = new Set(keys.map((key) => this.selectShardId(key)));
+    const shardIds = new Set<string>();
+    for (const key of keys) {
+      shardIds.add(await this.selectShardId(key));
+    }
     const shardId = assertSingleShard(normalizedCommand, shardIds);
 
     return {
@@ -49,9 +53,10 @@ export class RedisCommandRouter {
     };
   }
 
-  private selectShardId(key: string): string {
+  private async selectShardId(key: string): Promise<string> {
     const prefixedKey = this.#keyPrefix ? `${this.#keyPrefix}${key}` : key;
-    const index = resolveShardIndex(prefixedKey, this.#topology.shardCount());
-    return this.#topology.shardAt(index).id;
+    const shardCount = await this.#topology.shardCount();
+    const index = resolveShardIndex(prefixedKey, shardCount);
+    return (await this.#topology.shardAt(index)).id;
   }
 }

@@ -3,14 +3,13 @@ import { DefaultRedisBackendFactory } from "./backend.js";
 import type {
   RedisBackendClient,
   RedisBackendFactory,
-  RedisShardConfig,
+  RedisTopologyRefreshResult,
   ResolvedRedisShardConfig,
   ShardedRedisEvents
 } from "./types.js";
-import { RedisDnsResolver, RedisTopology } from "./topology.js";
+import { RedisTopology } from "./topology.js";
 
 interface BackendRecord {
-  readonly shard: RedisShardConfig;
   resolved: ResolvedRedisShardConfig;
   client: RedisBackendClient;
 }
@@ -19,40 +18,31 @@ type EmitEvent = <K extends keyof ShardedRedisEvents>(event: K, ...args: Sharded
 
 export class RedisBackendPool {
   readonly #factory: RedisBackendFactory;
-  readonly #resolver: RedisDnsResolver;
   readonly #topology: RedisTopology;
   readonly #records = new Map<string, BackendRecord>();
   readonly #emitEvent: EmitEvent;
   readonly #refreshInFlight = new Map<string, Promise<void>>();
+  #isConnected = false;
 
   public constructor(options: {
     topology: RedisTopology;
     factory?: RedisBackendFactory;
-    resolver?: RedisDnsResolver;
     emitEvent: EmitEvent;
   }) {
     this.#topology = options.topology;
     this.#factory = options.factory ?? new DefaultRedisBackendFactory();
-    this.#resolver = options.resolver ?? new RedisDnsResolver();
     this.#emitEvent = options.emitEvent;
   }
 
   public async connectAll(): Promise<void> {
-    for (const shard of this.#topology.shards()) {
-      await this.ensureClient(shard.id);
+    await this.#topology.initialize();
+    this.#isConnected = true;
+    for (const shard of await this.#topology.shards()) {
+      const record = await this.ensureClient(shard.id);
+      if (record.client.status !== "ready" && record.client.status !== "connect") {
+        await record.client.connect();
+      }
     }
-  }
-
-  public shardIds(): string[] {
-    return this.#topology.shards().map((shard) => shard.id);
-  }
-
-  public shardCount(): number {
-    return this.#topology.shardCount();
-  }
-
-  public shardAt(index: number): RedisShardConfig {
-    return this.#topology.shardAt(index);
   }
 
   public async getClient(shardId: string): Promise<RedisBackendClient> {
@@ -61,22 +51,23 @@ export class RedisBackendPool {
   }
 
   public async triggerRefresh(shardId: string): Promise<void> {
-    if (this.#refreshInFlight.has(shardId)) {
-      await this.#refreshInFlight.get(shardId);
+    const sourceId = await this.#topology.sourceIdForShardId(shardId);
+    if (this.#refreshInFlight.has(sourceId)) {
+      await this.#refreshInFlight.get(sourceId);
       return;
     }
 
-    const refreshPromise = this.refreshShard(shardId)
+    const refreshPromise = this.refreshSource(shardId)
       .catch((error) => {
-        const refreshError = new DnsRefreshError(shardId, asError(error));
-        this.#emitEvent("topologyRefreshError", refreshError, shardId);
+        const refreshError = new DnsRefreshError(sourceId, asError(error));
+        this.#emitEvent("topologyRefreshError", refreshError, sourceId);
         throw refreshError;
       })
       .finally(() => {
-        this.#refreshInFlight.delete(shardId);
+        this.#refreshInFlight.delete(sourceId);
       });
 
-    this.#refreshInFlight.set(shardId, refreshPromise);
+    this.#refreshInFlight.set(sourceId, refreshPromise);
     await refreshPromise;
   }
 
@@ -84,10 +75,12 @@ export class RedisBackendPool {
     for (const record of this.#records.values()) {
       record.client.disconnect(false);
     }
+    this.#isConnected = false;
   }
 
   public async quitAll(): Promise<void> {
     await Promise.all([...this.#records.values()].map((record) => record.client.quit()));
+    this.#isConnected = false;
   }
 
   private async ensureClient(shardId: string): Promise<BackendRecord> {
@@ -96,31 +89,70 @@ export class RedisBackendPool {
       return existing;
     }
 
-    const shard = this.#topology.shards().find((item) => item.id === shardId);
-    if (!shard) {
+    const resolved = await this.#topology.shardById(shardId);
+    if (!resolved) {
       throw new Error(`Unknown shard "${shardId}".`);
     }
 
-    const resolved = await this.#resolver.resolveShard(shard);
     const client = this.#factory.create(resolved);
-    this.bindClientEvents(shard.id, client);
-    const record: BackendRecord = { shard, resolved, client };
+    this.bindClientEvents(resolved.id, client);
+    const record: BackendRecord = { resolved, client };
     this.#records.set(shardId, record);
+    if (this.#isConnected) {
+      await client.connect();
+    }
     return record;
   }
 
-  private async refreshShard(shardId: string): Promise<void> {
-    const existing = await this.ensureClient(shardId);
-    const resolved = await this.#resolver.resolveShard(existing.shard);
-    const nextClient = this.#factory.create(resolved);
-    this.bindClientEvents(shardId, nextClient);
-    this.#records.set(shardId, {
-      shard: existing.shard,
-      resolved,
-      client: nextClient
-    });
-    existing.client.disconnect(false);
-    this.#emitEvent("topologyRefresh", shardId);
+  private async refreshSource(shardId: string): Promise<void> {
+    const refresh = await this.#topology.refreshByShardId(shardId);
+    this.dropRemovedShards(refresh.removedShardIds);
+    await this.replaceChangedShards(refresh.currentShards);
+    await this.createAddedShards(refresh);
+    this.#emitEvent("topologyRefresh", refresh);
+  }
+
+  private dropRemovedShards(shardIds: readonly string[]): void {
+    for (const shardId of shardIds) {
+      const record = this.#records.get(shardId);
+      if (!record) {
+        continue;
+      }
+
+      record.client.disconnect(false);
+      this.#records.delete(shardId);
+    }
+  }
+
+  private async replaceChangedShards(shards: readonly ResolvedRedisShardConfig[]): Promise<void> {
+    for (const shard of shards) {
+      const existing = this.#records.get(shard.id);
+      if (!existing) {
+        continue;
+      }
+
+      if (existing.resolved.resolvedTargetSummary === shard.resolvedTargetSummary) {
+        existing.resolved = shard;
+        continue;
+      }
+
+      const client = this.#factory.create(shard);
+      this.bindClientEvents(shard.id, client);
+      if (this.#isConnected) {
+        await client.connect();
+      }
+      existing.client.disconnect(false);
+      this.#records.set(shard.id, {
+        resolved: shard,
+        client
+      });
+    }
+  }
+
+  private async createAddedShards(refresh: RedisTopologyRefreshResult): Promise<void> {
+    for (const shardId of refresh.addedShardIds) {
+      await this.ensureClient(shardId);
+    }
   }
 
   private bindClientEvents(shardId: string, client: RedisBackendClient): void {

@@ -5,6 +5,7 @@ High-performance Redis client for Node.js with client-side key sharding across m
 ## What v1 supports
 
 - Static shard topology with optional DNS-based endpoint re-resolution
+- `standalone + dns.all = true` expansion into multiple logical shards, one per resolved IP
 - Mixed shard sets where each shard is either `standalone` or `cluster`
 - Redis-style hashtag routing: keys with the same `{tag}` are pinned to the same shard
 - Promise-based command API for common key/value and collection commands
@@ -91,11 +92,13 @@ const options: ShardedRedisOptions = {
 
 `dns` is optional. When configured, the client re-resolves the backend hostname after connection-like failures and applies the refreshed endpoint to subsequent operations.
 
+When `dns.all = true` is used on a `standalone` shard, every resolved IP becomes its own logical shard. Logical shard ids are address-based, so unchanged IPs keep stable identities across DNS refreshes while added and removed IPs are handled independently.
+
 ## Routing rules
 
 - Single-key commands route by the key or its `{tag}`
 - Multi-key commands require every key to resolve to the same shard
-- Keyless commands such as `PING` route to the first configured shard
+- Keyless commands such as `PING` route to the first effective shard
 - Unsupported commands fail fast
 
 ## Batches
