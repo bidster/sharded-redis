@@ -1,7 +1,7 @@
 {
   "name": "@bidster/sharded-redis",
   "version": "0.1.0",
-  "description": "High-performance Node.js Redis client with client-side sharding over standalone and cluster backends.",
+  "description": "High-performance Node.js Redis client with client-side sharding over standalone backends.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -35,7 +35,6 @@
     "redis",
     "sharding",
     "ioredis",
-    "cluster",
     "nodejs"
   ],
   "repository": {

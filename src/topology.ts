@@ -1,5 +1,4 @@
 import { lookup } from "node:dns/promises";
-import type { ClusterNode } from "ioredis";
 import type {
   RedisDnsDiscoveryOptions,
   RedisShardConfig,
@@ -140,61 +139,27 @@ export class RedisDnsResolver {
       ];
     }
 
-    if (shard.backend.kind === "standalone") {
-      const targets = dns.all
-        ? await resolveTargets(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)
-        : [await resolveTarget(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)];
+    const targets = dns.all
+      ? await resolveTargets(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)
+      : [await resolveTarget(shard.backend.options.host ?? "127.0.0.1", shard.backend.options.port ?? 6379, dns)];
 
-      return targets.map((target) => {
-        const shardId = dns.all ? `${shard.id}@${target.host}:${target.port}` : shard.id;
-        return {
-          ...shard,
-          id: shardId,
-          sourceId: shard.id,
-          backend: {
-            kind: "standalone" as const,
-            options: {
-              ...shard.backend.options,
-              host: target.host,
-              port: target.port
-            }
-          },
-          resolvedTargetSummary: `${target.host}:${target.port}`
-        };
-      });
-    }
-
-    const nodes = await Promise.all(
-      shard.backend.nodes.map(async (node) => {
-        const address = asClusterNodeAddress(node);
-        const resolved = await resolveTarget(address.host, address.port, dns);
-        return {
-          ...address,
-          host: resolved.host,
-          port: resolved.port
-        };
-      })
-    );
-
-    const backend = shard.backend.options
-      ? {
-          kind: "cluster" as const,
-          nodes,
-          options: shard.backend.options
-        }
-      : {
-          kind: "cluster" as const,
-          nodes
-        };
-
-    return [
-      {
+    return targets.map((target) => {
+      const shardId = dns.all ? `${shard.id}@${target.host}:${target.port}` : shard.id;
+      return {
         ...shard,
+        id: shardId,
         sourceId: shard.id,
-        backend,
-        resolvedTargetSummary: nodes.map((node) => `${node.host}:${node.port}`).join(",")
-      }
-    ];
+        backend: {
+          kind: "standalone" as const,
+          options: {
+            ...shard.backend.options,
+            host: target.host,
+            port: target.port
+          }
+        },
+        resolvedTargetSummary: `${target.host}:${target.port}`
+      };
+    });
   }
 }
 
@@ -258,23 +223,5 @@ async function resolveTargets(
 }
 
 function summarizeShardTarget(shard: RedisShardConfig): string {
-  if (shard.backend.kind === "standalone") {
-    return `${shard.backend.options.host ?? "127.0.0.1"}:${shard.backend.options.port ?? 6379}`;
-  }
-
-  return shard.backend.nodes.map((node) => {
-    const address = asClusterNodeAddress(node);
-    return `${address.host}:${address.port}`;
-  }).join(",");
-}
-
-function asClusterNodeAddress(node: ClusterNode): { host: string; port: number } {
-  if (typeof node === "object" && node !== null) {
-    return {
-      host: node.host ?? "127.0.0.1",
-      port: node.port ?? 6379
-    };
-  }
-
-  throw new Error("Cluster shard nodes must be configured as { host, port } objects.");
+  return `${shard.backend.options.host ?? "127.0.0.1"}:${shard.backend.options.port ?? 6379}`;
 }

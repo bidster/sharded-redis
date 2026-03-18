@@ -1,5 +1,5 @@
 import type { EventEmitter } from "node:events";
-import type { ClusterNode, ClusterOptions, RedisOptions } from "ioredis";
+import type { RedisOptions } from "ioredis";
 
 export type RedisArgument = string | number | Buffer;
 export type RedisArguments = RedisArgument[];
@@ -21,15 +21,7 @@ export interface RedisStandaloneShardConfig {
   options: RedisOptions;
 }
 
-export interface RedisClusterShardConfig {
-  kind: "cluster";
-  nodes: ClusterNode[];
-  options?: ClusterOptions;
-}
-
-export type RedisShardBackendConfig =
-  | RedisStandaloneShardConfig
-  | RedisClusterShardConfig;
+export type RedisShardBackendConfig = RedisStandaloneShardConfig;
 
 export interface RedisShardConfig {
   id: string;

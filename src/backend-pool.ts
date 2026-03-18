@@ -36,13 +36,13 @@ export class RedisBackendPool {
 
   public async connectAll(): Promise<void> {
     await this.#topology.initialize();
-    this.#isConnected = true;
     for (const shard of await this.#topology.shards()) {
       const record = await this.ensureClient(shard.id);
-      if (record.client.status !== "ready" && record.client.status !== "connect") {
+      if (shouldConnectClient(record.client)) {
         await record.client.connect();
       }
     }
+    this.#isConnected = true;
   }
 
   public async getClient(shardId: string): Promise<RedisBackendClient> {
@@ -98,7 +98,7 @@ export class RedisBackendPool {
     this.bindClientEvents(resolved.id, client);
     const record: BackendRecord = { resolved, client };
     this.#records.set(shardId, record);
-    if (this.#isConnected) {
+    if (this.#isConnected && shouldConnectClient(client)) {
       await client.connect();
     }
     return record;
@@ -138,7 +138,7 @@ export class RedisBackendPool {
 
       const client = this.#factory.create(shard);
       this.bindClientEvents(shard.id, client);
-      if (this.#isConnected) {
+      if (this.#isConnected && shouldConnectClient(client)) {
         await client.connect();
       }
       existing.client.disconnect(false);
@@ -175,3 +175,14 @@ function asError(value: unknown): Error {
 
   return new Error(String(value));
 }
+
+function shouldConnectClient(client: RedisBackendClient): boolean {
+  return !CONNECTED_CLIENT_STATUSES.has(client.status);
+}
+
+const CONNECTED_CLIENT_STATUSES = new Set([
+  "connecting",
+  "connect",
+  "ready",
+  "reconnecting"
+]);

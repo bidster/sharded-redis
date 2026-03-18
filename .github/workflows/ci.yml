@@ -27,16 +27,6 @@ jobs:
   integration-standalone:
     runs-on: ubuntu-latest
 
-    services:
-      redis1:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-      redis2:
-        image: redis:7.4-alpine
-        ports:
-          - 6380:6379
-
     steps:
       - uses: actions/checkout@v4
 
@@ -46,4 +36,4 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: REDIS_INTEGRATION=1 npm run test:integration
+      - run: npm run test:integration

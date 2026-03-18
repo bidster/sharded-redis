@@ -46,7 +46,8 @@ class FakeBatchExecutor implements RedisBatchExecutor {
 }
 
 export class FakeRedisBackendClient extends EventEmitter implements RedisBackendClient {
-  public status = "ready";
+  public status = "end";
+  public connectCalls = 0;
   public readonly calls: Array<{ command: string; args: RedisArguments }> = [];
   public readonly batchExecutions: Array<{
     mode: "pipeline" | "multi";
@@ -55,7 +56,10 @@ export class FakeRedisBackendClient extends EventEmitter implements RedisBackend
   public failWith?: Error;
 
   public async connect(): Promise<void> {
+    this.connectCalls += 1;
+    this.status = "connect";
     this.emit("connect");
+    this.status = "ready";
     this.emit("ready");
   }
 

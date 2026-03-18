@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { Redis, Cluster } from "ioredis";
+import { Redis } from "ioredis";
 import type { ChainableCommander } from "ioredis";
 import type {
   RedisArgument,
@@ -46,9 +46,9 @@ class IoredisBatchExecutor implements RedisBatchExecutor {
 }
 
 export class IoredisBackendClient extends EventEmitter implements RedisBackendClient {
-  readonly #client: Redis | Cluster;
+  readonly #client: Redis;
 
-  public constructor(client: Redis | Cluster) {
+  public constructor(client: Redis) {
     super();
     this.#client = client;
     this.forwardLifecycleEvents();
@@ -99,10 +99,6 @@ export class IoredisBackendClient extends EventEmitter implements RedisBackendCl
 
 export class DefaultRedisBackendFactory implements RedisBackendFactory {
   public create(config: ResolvedRedisShardConfig): RedisBackendClient {
-    if (config.backend.kind === "standalone") {
-      return new IoredisBackendClient(new Redis(config.backend.options));
-    }
-
-    return new IoredisBackendClient(new Cluster(config.backend.nodes, config.backend.options));
+    return new IoredisBackendClient(new Redis(config.backend.options));
   }
 }

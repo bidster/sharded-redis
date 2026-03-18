@@ -1,12 +1,11 @@
 # `@bidster/sharded-redis`
 
-High-performance Redis client for Node.js with client-side key sharding across multiple `standalone` and `cluster` backends, built on top of [`ioredis`](https://github.com/redis/ioredis).
+High-performance Redis client for Node.js with client-side key sharding across multiple `standalone` Redis backends, built on top of [`ioredis`](https://github.com/redis/ioredis).
 
 ## What v1 supports
 
 - Static shard topology with optional DNS-based endpoint re-resolution
 - `standalone + dns.all = true` expansion into multiple logical shards, one per resolved IP
-- Mixed shard sets where each shard is either `standalone` or `cluster`
 - Redis-style hashtag routing: keys with the same `{tag}` are pinned to the same shard
 - Promise-based command API for common key/value and collection commands
 - `pipeline()` and `multi()` when every queued command resolves to the same shard
@@ -42,16 +41,6 @@ const redis = new ShardedRedis({
           host: "127.0.0.1",
           port: 6379
         }
-      }
-    },
-    {
-      id: "orders",
-      backend: {
-        kind: "cluster",
-        nodes: [
-          { host: "10.0.0.10", port: 7000 },
-          { host: "10.0.0.11", port: 7000 }
-        ]
       }
     }
   ]
@@ -94,6 +83,34 @@ const options: ShardedRedisOptions = {
 
 When `dns.all = true` is used on a `standalone` shard, every resolved IP becomes its own logical shard. Logical shard ids are address-based, so unchanged IPs keep stable identities across DNS refreshes while added and removed IPs are handled independently.
 
+### Option reference
+
+#### `ShardedRedisOptions`
+
+- `shards`: required list of source shards. At least one shard must be configured, and every shard `id` must be unique.
+- `keyPrefix`: optional prefix applied before shard selection, matching the usual `ioredis` `keyPrefix` routing semantics. Keys with the same final prefixed value still co-locate on the same shard.
+- `lazyConnect`: when `true`, backend connections are created only on the first operation or an explicit `connect()`. By default the client starts connecting on the next microtask after construction.
+- `name`: currently accepted by the public type for compatibility, but the v1 implementation does not read or forward it anywhere.
+- `onTopologyRefreshError`: callback invoked when a retry-triggered DNS/topology refresh fails. Receives the refresh error and the shard id that triggered the refresh attempt.
+- `backendFactory`: advanced override for backend client creation. Use it to plug in custom `RedisBackendClient` implementations for tests, instrumentation, or alternative transports.
+
+#### `RedisShardConfig`
+
+- `id`: required stable shard identifier. This is the configured source id; when `dns.all = true`, effective logical shard ids are derived from it as `<id>@<ip>:<port>`.
+- `backend`: required backend definition. The only supported kind is `standalone`.
+- `dns`: optional DNS refresh policy applied to this shard.
+
+#### `standalone` backend
+
+- `backend.kind`: must be `"standalone"`.
+- `backend.options`: standard [`RedisOptions`](https://redis.github.io/ioredis/interfaces/RedisOptions.html) passed through to `new Redis(...)`. `host` and `port` are also the values used as the DNS resolution target when `dns` is enabled.
+
+#### `RedisDnsDiscoveryOptions`
+
+- `family`: optional address family forwarded to Node.js DNS lookup. Use `4` to force IPv4 or `6` to force IPv6.
+- `hints`: optional Node.js DNS lookup hints forwarded as-is to `dns.lookup(...)`.
+- `all`: when `true`, the client resolves all addresses and expands them into separate logical shards.
+
 ## Routing rules
 
 - Single-key commands route by the key or its `{tag}`
@@ -122,7 +139,7 @@ npm test
 npm run build
 ```
 
-The automated integration test suite covers the standalone topology and uses `testcontainers` to start Redis on demand. A local container runtime such as Docker must be running.
+The automated integration test suite currently covers only the standalone topology. It uses `testcontainers` to start Redis on demand, so a local container runtime such as Docker or Podman must be available. If no supported runtime is reachable, the integration suite is reported as skipped.
 
 ```bash
 npm run test:integration

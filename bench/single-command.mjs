@@ -68,7 +68,7 @@ const client = new ShardedRedis({
   ]
 });
 
-const iterations = 50_000;
+const iterations = 50_00000;
 const started = performance.now();
 for (let index = 0; index < iterations; index += 1) {
   await client.get(`bench:{42}:${index}`);
