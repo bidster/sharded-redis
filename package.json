@@ -1,0 +1,58 @@
+{
+  "name": "@bidster/sharded-redis",
+  "version": "0.1.0",
+  "description": "High-performance Node.js Redis client with client-side sharding over standalone and cluster backends.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "bench": "npm run build && node bench/single-command.mjs",
+    "clean": "rm -rf dist coverage",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "verify": "npm run typecheck && npm run test && npm run build"
+  },
+  "keywords": [
+    "redis",
+    "sharding",
+    "ioredis",
+    "cluster",
+    "nodejs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bidster/sharded-redis.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "ioredis": "^5.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.6.0",
+    "ioredis": "^5.8.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "packageManager": "yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610"
+}
