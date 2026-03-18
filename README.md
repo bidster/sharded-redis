@@ -119,11 +119,10 @@ npm test
 npm run build
 ```
 
-Optional standalone integration environment:
+The automated integration test suite covers the standalone topology and uses `testcontainers` to start Redis on demand. A local container runtime such as Docker must be running.
 
 ```bash
-docker compose -f docker-compose.integration.yml up -d
-REDIS_INTEGRATION=1 npm run test:integration
+npm run test:integration
 ```
 
 ## Notes on compatibility

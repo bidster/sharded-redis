@@ -1,11 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { ShardedRedis } from "../../src/sharded-redis.js";
+import { hasContainerRuntime, startStandaloneRedis } from "./helpers/redis-testcontainers.js";
 
-const RUN_INTEGRATION_TESTS = process.env.REDIS_INTEGRATION === "1";
-const describeIfIntegration = RUN_INTEGRATION_TESTS ? describe : describe.skip;
+const startedContainers: Array<{ stop(): Promise<unknown> }> = [];
+const CAN_RUN_CONTAINERS = await hasContainerRuntime();
 
-describeIfIntegration("ShardedRedis integration", () => {
+afterEach(async () => {
+  await Promise.all(startedContainers.splice(0).reverse().map((container) => container.stop()));
+});
+
+const describeIfContainerRuntime = CAN_RUN_CONTAINERS ? describe : describe.skip;
+
+describeIfContainerRuntime("ShardedRedis integration", () => {
   it("routes same-hashtag keys to the same standalone shard", async () => {
+    const alpha = await startStandaloneRedis();
+    const beta = await startStandaloneRedis();
+    startedContainers.push(alpha.container, beta.container);
+
     const client = new ShardedRedis({
       lazyConnect: true,
       shards: [
@@ -13,14 +24,14 @@ describeIfIntegration("ShardedRedis integration", () => {
           id: "alpha",
           backend: {
             kind: "standalone",
-            options: { host: process.env.REDIS_SHARD_1_HOST ?? "127.0.0.1", port: Number(process.env.REDIS_SHARD_1_PORT ?? "6379") }
+            options: { host: alpha.host, port: alpha.port }
           }
         },
         {
           id: "beta",
           backend: {
             kind: "standalone",
-            options: { host: process.env.REDIS_SHARD_2_HOST ?? "127.0.0.1", port: Number(process.env.REDIS_SHARD_2_PORT ?? "6380") }
+            options: { host: beta.host, port: beta.port }
           }
         }
       ]

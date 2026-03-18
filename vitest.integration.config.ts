@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["test/integration/**/*.test.ts"],
+    include: ["test/integration/sharded-redis.integration.test.ts"],
     testTimeout: 30_000
   }
 });
